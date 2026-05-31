@@ -28,6 +28,17 @@ func TestCompileParsesOptionalWeightsAndScopes(t *testing.T) {
 	}
 }
 
+func TestCompileWithOptionsUsesDefaultOptionalWeight(t *testing.T) {
+	q, err := CompileWithOptions([]string{"alpha"}, []string{"beta"}, ScopeBoth, ModeBoost, CompileOptions{DefaultOptionalWeight: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := q.Optional[0].Weight; got != 4 {
+		t.Fatalf("default optional weight = %v, want 4", got)
+	}
+}
+
 func TestEvaluateRequiredClausesAreAndedBeforeOptionals(t *testing.T) {
 	q, err := Compile([]string{"alpha", "beta"}, []string{"gamma"}, ScopeBoth, ModeAny)
 	if err != nil {

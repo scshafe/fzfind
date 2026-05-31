@@ -1,2 +1,3 @@
-// Package config will own configuration loading and validation for fzfind.
+// Package config loads fzfind JSON configuration, merges discovered files with
+// built-in defaults, and validates values before the CLI applies flag overrides.
 package config

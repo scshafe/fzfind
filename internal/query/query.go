@@ -3,6 +3,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -53,13 +54,26 @@ type Evaluation struct {
 
 type ScoreFunc func(pattern, text string) (int, bool)
 
+type CompileOptions struct {
+	DefaultOptionalWeight float64
+}
+
 // Compile validates and compiles CLI query clauses.
 func Compile(required, optional []string, defaultScope Scope, mode OptionalMode) (*Query, error) {
+	return CompileWithOptions(required, optional, defaultScope, mode, CompileOptions{DefaultOptionalWeight: 1})
+}
+
+// CompileWithOptions validates and compiles CLI query clauses with caller
+// supplied search defaults.
+func CompileWithOptions(required, optional []string, defaultScope Scope, mode OptionalMode, opts CompileOptions) (*Query, error) {
 	if err := validateScope(defaultScope); err != nil {
 		return nil, err
 	}
 	if err := validateMode(mode); err != nil {
 		return nil, err
+	}
+	if math.IsNaN(opts.DefaultOptionalWeight) || math.IsInf(opts.DefaultOptionalWeight, 0) || opts.DefaultOptionalWeight < 0 {
+		return nil, errors.New("default optional weight must be a non-negative finite number")
 	}
 	if len(required) == 0 {
 		return nil, errors.New("at least one required pattern is required")
@@ -74,7 +88,7 @@ func Compile(required, optional []string, defaultScope Scope, mode OptionalMode)
 		q.Required = append(q.Required, clause)
 	}
 	for _, raw := range optional {
-		clause, err := compileClause(raw, defaultScope, 1, true)
+		clause, err := compileClause(raw, defaultScope, opts.DefaultOptionalWeight, true)
 		if err != nil {
 			return nil, fmt.Errorf("optional pattern %q: %w", raw, err)
 		}

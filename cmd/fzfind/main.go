@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"fzfind/internal/config"
 	"fzfind/internal/content"
 	"fzfind/internal/match"
 	"fzfind/internal/query"
@@ -24,12 +25,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 
 	root := flags.String("path", ".", "root directory to search")
+	configPath := flags.String("config", "", "path to JSON config file")
 	showVersion := flags.Bool("version", false, "print version and exit")
 	includeHidden := flags.Bool("hidden", false, "include hidden files and directories")
 	contentMode := flags.Bool("content", false, "search file contents instead of file names")
 	flags.BoolVar(contentMode, "c", false, "search file contents instead of file names")
 	optionalMode := flags.String("optional-mode", string(query.ModeBoost), "optional pattern mode: boost, any, or all")
+	optionalWeight := flags.Float64("optional-weight", 1, "default weight for optional patterns without an explicit weight")
 	scope := flags.String("scope", string(query.ScopeBoth), "default pattern scope: name, content, or both")
+	maxResults := flags.Int("max-results", 0, "maximum number of ranked results to print; 0 means unlimited")
 	var includes stringList
 	var excludes stringList
 	var required stringList
@@ -64,6 +68,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "fzfind %s\n", version)
 		return 0
 	}
+	flagSet := visitedFlags(flags)
+	if flagSet["config"] && strings.TrimSpace(*configPath) == "" {
+		fmt.Fprintln(stderr, "fzfind: --config requires a path")
+		return 2
+	}
+	settings, err := config.Load(config.Options{Root: *root, Path: *configPath})
+	if err != nil {
+		fmt.Fprintf(stderr, "fzfind: %v\n", err)
+		return 2
+	}
+	if flagSet["path"] {
+		settings.Root = *root
+	}
+	if flagSet["include"] {
+		settings.Includes = includes
+	}
+	if flagSet["exclude"] {
+		settings.Excludes = excludes
+	}
+	if flagSet["hidden"] {
+		settings.IncludeHidden = *includeHidden
+	}
+	if flagSet["content"] || flagSet["c"] {
+		settings.Content = *contentMode
+	}
+	if flagSet["scope"] {
+		settings.DefaultScope = query.Scope(*scope)
+	}
+	if flagSet["optional-mode"] {
+		settings.OptionalMode = query.OptionalMode(*optionalMode)
+	}
+	if flagSet["optional-weight"] {
+		settings.DefaultOptionalWeight = *optionalWeight
+	}
+	if flagSet["max-results"] {
+		settings.Ranking.MaxResults = *maxResults
+	}
+	if settings.Ranking.MaxResults < 0 {
+		fmt.Fprintln(stderr, "fzfind: --max-results must be non-negative")
+		return 2
+	}
 
 	if len(required) == 0 {
 		if flags.NArg() != 1 {
@@ -78,24 +123,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	querySpec, err := query.Compile(required, optional, query.Scope(*scope), query.OptionalMode(*optionalMode))
+	querySpec, err := query.CompileWithOptions(required, optional, settings.DefaultScope, settings.OptionalMode, query.CompileOptions{
+		DefaultOptionalWeight: settings.DefaultOptionalWeight,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "fzfind: %v\n", err)
 		return 2
 	}
 
 	files, err := walk.Files(walk.Options{
-		Root:          *root,
-		Includes:      includes,
-		Excludes:      excludes,
-		IncludeHidden: *includeHidden,
+		Root:          settings.Root,
+		Includes:      settings.Includes,
+		Excludes:      settings.Excludes,
+		IncludeHidden: settings.IncludeHidden,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "fzfind: %v\n", err)
 		return 1
 	}
 
-	if *contentMode {
+	if settings.Content {
 		result, err := content.Search(content.Options{
 			QuerySpec: querySpec,
 			Files:     files,
@@ -104,7 +151,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "fzfind: %v\n", err)
 			return 1
 		}
-		for _, hit := range result.Matches {
+		for i, hit := range result.Matches {
+			if settings.Ranking.MaxResults > 0 && i >= settings.Ranking.MaxResults {
+				break
+			}
 			fmt.Fprintf(stdout, "%s:%d:%s\n", hit.Path, hit.LineNumber, hit.Line)
 		}
 		return 0
@@ -114,10 +164,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, file := range files {
 		paths = append(paths, file.Path)
 	}
-	for _, result := range match.RankQuery(querySpec, paths) {
+	for i, result := range match.RankQuery(querySpec, paths) {
+		if settings.Ranking.MaxResults > 0 && i >= settings.Ranking.MaxResults {
+			break
+		}
 		fmt.Fprintln(stdout, result.Path)
 	}
 	return 0
+}
+
+func visitedFlags(flags *flag.FlagSet) map[string]bool {
+	visited := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	return visited
 }
 
 func wantsHelp(args []string) bool {

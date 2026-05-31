@@ -79,6 +79,61 @@ func TestRunSearchSupportsIncludeExcludeAndHidden(t *testing.T) {
 	}
 }
 
+func TestRunConfigPrecedenceDefaultsFileAndFlags(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	writeSearchConfig(t, root, `{
+		"include": ["*.md"],
+		"search": {"optional_mode": "any", "optional_weight": 50},
+		"ranking": {"max_results": 1}
+	}`)
+	writeSearchFile(t, root, "alpha.go")
+	writeSearchFile(t, root, "alpha_test.go")
+	writeSearchFile(t, root, "alpha.md")
+	writeSearchFile(t, root, "alpha_test.md")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "--require", "alpha", "--optional", "test"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if got, want := nonEmptyLines(stdout.String()), []string{"alpha_test.md"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("config output = %v, want %v", got, want)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--path", root, "--include", "*.go", "--optional-mode", "boost", "--max-results", "2", "--require", "alpha", "--optional", "test"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if got, want := nonEmptyLines(stdout.String()), []string{"alpha_test.go", "alpha.go"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("flag override output = %v, want %v", got, want)
+	}
+}
+
+func TestRunRejectsInvalidConfig(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "fzfind.json")
+	if err := os.WriteFile(configPath, []byte(`{"search":{"optional_mode":"sometimes"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "--config", configPath, "alpha"}, &stdout, &stderr)
+
+	if code != 2 {
+		t.Fatalf("run returned %d, want 2", code)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "optional_mode") {
+		t.Fatalf("stderr = %q, want config validation error", stderr.String())
+	}
+}
+
 func TestRunContentSearchPrintsFileLineAndMatch(t *testing.T) {
 	root := t.TempDir()
 	writeSearchFileWithContent(t, root, "docs/guide.txt", []byte("intro\nfind this needle\n"))
@@ -188,6 +243,13 @@ func writeSearchFileWithContent(t *testing.T, root, rel string, data []byte) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeSearchConfig(t *testing.T, root, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, ".fzfind.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
