@@ -79,13 +79,37 @@ func TestRunSearchSupportsIncludeExcludeAndHidden(t *testing.T) {
 	}
 }
 
+func TestRunContentSearchPrintsFileLineAndMatch(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFileWithContent(t, root, "docs/guide.txt", []byte("intro\nfind this needle\n"))
+	writeSearchFileWithContent(t, root, "docs/skip.md", []byte("needle in markdown\n"))
+	writeSearchFileWithContent(t, root, "vendor/guide.txt", []byte("needle in vendor\n"))
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "--content", "--include", "*.txt", "needle"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if got, want := nonEmptyLines(stdout.String()), []string{"docs/guide.txt:2:find this needle"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("content output = %v, want %v", got, want)
+	}
+}
+
 func writeSearchFile(t *testing.T, root, rel string) {
+	writeSearchFileWithContent(t, root, rel, []byte("x"))
+}
+
+func writeSearchFileWithContent(t *testing.T, root, rel string, data []byte) {
 	t.Helper()
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }

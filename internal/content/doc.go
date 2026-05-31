@@ -1,2 +1,2 @@
-// Package content will own in-document search behavior for fzfind.
+// Package content searches scoped text files for matching lines.
 package content

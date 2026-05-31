@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"fzfind/internal/content"
 	"fzfind/internal/match"
 	"fzfind/internal/walk"
 )
@@ -24,6 +25,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	root := flags.String("path", ".", "root directory to search")
 	showVersion := flags.Bool("version", false, "print version and exit")
 	includeHidden := flags.Bool("hidden", false, "include hidden files and directories")
+	contentMode := flags.Bool("content", false, "search file contents instead of file names")
+	flags.BoolVar(contentMode, "c", false, "search file contents instead of file names")
 	var includes stringList
 	var excludes stringList
 	flags.Var(&includes, "include", "include glob; may be repeated or comma-separated")
@@ -68,6 +71,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "fzfind: %v\n", err)
 		return 1
+	}
+
+	if *contentMode {
+		result, err := content.Search(content.Options{
+			Query: flags.Arg(0),
+			Files: files,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fzfind: %v\n", err)
+			return 1
+		}
+		for _, hit := range result.Matches {
+			fmt.Fprintf(stdout, "%s:%d:%s\n", hit.Path, hit.LineNumber, hit.Line)
+		}
+		return 0
 	}
 
 	paths := make([]string, 0, len(files))
