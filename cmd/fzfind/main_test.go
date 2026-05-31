@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -57,8 +58,10 @@ func TestRunSearchPrintsRankedFileNames(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"cmd/fuzzy_finder.go", "docs/finder-file.go"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("search output = %v, want %v", got, want)
+	const want = "score=    1.00  kind=filename  path=cmd/fuzzy_finder.go\n" +
+		"score=    1.00  kind=filename  path=docs/finder-file.go\n"
+	if got := stdout.String(); got != want {
+		t.Fatalf("search output = %q, want %q", got, want)
 	}
 }
 
@@ -74,7 +77,7 @@ func TestRunSearchSupportsIncludeExcludeAndHidden(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{".fuzzy_finder.go", "cmd/fuzzy_finder.go"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{".fuzzy_finder.go", "cmd/fuzzy_finder.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("search output = %v, want %v", got, want)
 	}
 }
@@ -98,7 +101,7 @@ func TestRunConfigPrecedenceDefaultsFileAndFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"alpha_test.md"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{"alpha_test.md"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("config output = %v, want %v", got, want)
 	}
 
@@ -108,7 +111,7 @@ func TestRunConfigPrecedenceDefaultsFileAndFlags(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"alpha_test.go", "alpha.go"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{"alpha_test.go", "alpha.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("flag override output = %v, want %v", got, want)
 	}
 }
@@ -149,8 +152,8 @@ func TestRunContentSearchPrintsFileLineAndMatch(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"docs/guide.txt:2:find this needle"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("content output = %v, want %v", got, want)
+	if got := stdout.String(); !strings.Contains(got, "kind=content") || !strings.Contains(got, "path=docs/guide.txt  line=2:find this needle") {
+		t.Fatalf("content output = %q, want stable content path and line context", got)
 	}
 }
 
@@ -166,7 +169,7 @@ func TestRunRegexQueryRanksOptionalBoosts(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"alpha_test.go", "alpha.go"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{"alpha_test.go", "alpha.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("search output = %v, want %v", got, want)
 	}
 }
@@ -183,7 +186,7 @@ func TestRunRegexQueryOptionalModes(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"alpha_test.go"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{"alpha_test.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("any-mode output = %v, want %v", got, want)
 	}
 
@@ -193,7 +196,7 @@ func TestRunRegexQueryOptionalModes(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got := nonEmptyLines(stdout.String()); len(got) != 0 {
+	if got := humanPaths(stdout.String()); len(got) != 0 {
 		t.Fatalf("all-mode output = %v, want no matches", got)
 	}
 }
@@ -209,9 +212,77 @@ func TestRunRegexQueryScopesContentSearch(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := nonEmptyLines(stdout.String()), []string{"docs/guide.txt:1:needle here"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{"docs/guide.txt"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("scoped content output = %v, want %v", got, want)
 	}
+}
+
+func TestRunJSONOutputIsValidStableAndDocumented(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFileWithContent(t, root, "docs/guide.txt", []byte("needle here\n"))
+	writeSearchFileWithContent(t, root, "image.bin", []byte{'n', 'e', 0, 'd', 'l', 'e'})
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"--path", root, "--content", "--json", "needle"}
+	code := run(args, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	var doc jsonDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("json output is invalid: %v\n%s", err, stdout.String())
+	}
+	if len(doc.Errors) != 0 {
+		t.Fatalf("errors = %v, want none", doc.Errors)
+	}
+	if len(doc.Matches) != 1 {
+		t.Fatalf("matches = %+v, want one", doc.Matches)
+	}
+	match := doc.Matches[0]
+	if match.Path != "docs/guide.txt" || match.Kind != "content" || match.Line == nil || *match.Line != 1 || match.MatchedText != "needle here" || match.Score <= 0 {
+		t.Fatalf("match = %+v, want documented content fields", match)
+	}
+	if got, want := doc.Skips, []jsonSkip{{Path: "image.bin", Reason: "binary"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("skips = %+v, want %+v", got, want)
+	}
+
+	first := stdout.String()
+	stdout.Reset()
+	stderr.Reset()
+	code = run(args, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("second run returned %d stderr=%q", code, stderr.String())
+	}
+	if got := stdout.String(); got != first {
+		t.Fatalf("json output changed between runs:\nfirst=%s\nsecond=%s", first, got)
+	}
+}
+
+type jsonDocument struct {
+	Matches []jsonMatch `json:"matches"`
+	Skips   []jsonSkip  `json:"skips"`
+	Errors  []jsonError `json:"errors"`
+}
+
+type jsonMatch struct {
+	Path        string  `json:"path"`
+	Score       float64 `json:"score"`
+	Kind        string  `json:"kind"`
+	Line        *int    `json:"line"`
+	MatchedText string  `json:"matched_text"`
+}
+
+type jsonSkip struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+type jsonError struct {
+	Message string `json:"message"`
 }
 
 func TestRunRejectsInvalidRegex(t *testing.T) {
@@ -263,4 +334,17 @@ func nonEmptyLines(s string) []string {
 		}
 	}
 	return lines
+}
+
+func humanPaths(s string) []string {
+	var paths []string
+	for _, line := range nonEmptyLines(s) {
+		_, after, ok := strings.Cut(line, "path=")
+		if !ok {
+			continue
+		}
+		path, _, _ := strings.Cut(after, "  ")
+		paths = append(paths, path)
+	}
+	return paths
 }

@@ -10,6 +10,7 @@ import (
 	"fzfind/internal/config"
 	"fzfind/internal/content"
 	"fzfind/internal/match"
+	"fzfind/internal/output"
 	"fzfind/internal/query"
 	"fzfind/internal/walk"
 )
@@ -30,6 +31,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	includeHidden := flags.Bool("hidden", false, "include hidden files and directories")
 	contentMode := flags.Bool("content", false, "search file contents instead of file names")
 	flags.BoolVar(contentMode, "c", false, "search file contents instead of file names")
+	jsonOutput := flags.Bool("json", false, "emit stable machine-readable JSON")
 	optionalMode := flags.String("optional-mode", string(query.ModeBoost), "optional pattern mode: boost, any, or all")
 	optionalWeight := flags.Float64("optional-weight", 1, "default weight for optional patterns without an explicit weight")
 	scope := flags.String("scope", string(query.ScopeBoth), "default pattern scope: name, content, or both")
@@ -70,13 +72,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	flagSet := visitedFlags(flags)
 	if flagSet["config"] && strings.TrimSpace(*configPath) == "" {
-		fmt.Fprintln(stderr, "fzfind: --config requires a path")
-		return 2
+		return writeRunError(stdout, stderr, *jsonOutput, 2, "--config requires a path")
 	}
 	settings, err := config.Load(config.Options{Root: *root, Path: *configPath})
 	if err != nil {
-		fmt.Fprintf(stderr, "fzfind: %v\n", err)
-		return 2
+		return writeRunError(stdout, stderr, *jsonOutput, 2, err.Error())
 	}
 	if flagSet["path"] {
 		settings.Root = *root
@@ -106,18 +106,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		settings.Ranking.MaxResults = *maxResults
 	}
 	if settings.Ranking.MaxResults < 0 {
-		fmt.Fprintln(stderr, "fzfind: --max-results must be non-negative")
-		return 2
+		return writeRunError(stdout, stderr, *jsonOutput, 2, "--max-results must be non-negative")
 	}
 
 	if len(required) == 0 {
 		if flags.NArg() != 1 {
+			if *jsonOutput {
+				return writeRunError(stdout, stderr, true, 2, "expected one query or at least one --require")
+			}
 			fmt.Fprintln(stderr, "fzfind: expected one query or at least one --require")
 			flags.Usage()
 			return 2
 		}
 		required = append(required, flags.Arg(0))
 	} else if flags.NArg() != 0 {
+		if *jsonOutput {
+			return writeRunError(stdout, stderr, true, 2, "positional query cannot be combined with --require")
+		}
 		fmt.Fprintln(stderr, "fzfind: positional query cannot be combined with --require")
 		flags.Usage()
 		return 2
@@ -127,8 +132,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		DefaultOptionalWeight: settings.DefaultOptionalWeight,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "fzfind: %v\n", err)
-		return 2
+		return writeRunError(stdout, stderr, *jsonOutput, 2, err.Error())
 	}
 
 	files, err := walk.Files(walk.Options{
@@ -138,8 +142,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		IncludeHidden: settings.IncludeHidden,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "fzfind: %v\n", err)
-		return 1
+		return writeRunError(stdout, stderr, *jsonOutput, 1, err.Error())
 	}
 
 	if settings.Content {
@@ -148,14 +151,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 			Files:     files,
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "fzfind: %v\n", err)
-			return 1
+			return writeRunError(stdout, stderr, *jsonOutput, 1, err.Error())
+		}
+		doc := output.Document{Skips: make([]output.Skip, 0, len(result.Skipped))}
+		for _, skipped := range result.Skipped {
+			doc.Skips = append(doc.Skips, output.Skip{Path: skipped.Path, Reason: skipped.Reason})
 		}
 		for i, hit := range result.Matches {
 			if settings.Ranking.MaxResults > 0 && i >= settings.Ranking.MaxResults {
 				break
 			}
-			fmt.Fprintf(stdout, "%s:%d:%s\n", hit.Path, hit.LineNumber, hit.Line)
+			line := hit.LineNumber
+			doc.Matches = append(doc.Matches, output.Match{Path: hit.Path, Score: hit.Score, Kind: output.KindContent, Line: &line, MatchedText: hit.Line})
+		}
+		if *jsonOutput {
+			_ = output.RenderJSON(stdout, doc)
+		} else {
+			_ = output.RenderHuman(stdout, doc)
 		}
 		return 0
 	}
@@ -164,13 +176,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, file := range files {
 		paths = append(paths, file.Path)
 	}
+	doc := output.Document{}
 	for i, result := range match.RankQuery(querySpec, paths) {
 		if settings.Ranking.MaxResults > 0 && i >= settings.Ranking.MaxResults {
 			break
 		}
-		fmt.Fprintln(stdout, result.Path)
+		doc.Matches = append(doc.Matches, output.Match{Path: result.Path, Score: result.Score, Kind: output.KindFilename, MatchedText: result.Name})
+	}
+	if *jsonOutput {
+		_ = output.RenderJSON(stdout, doc)
+	} else {
+		_ = output.RenderHuman(stdout, doc)
 	}
 	return 0
+}
+
+func writeRunError(stdout, stderr io.Writer, jsonOutput bool, code int, message string) int {
+	if jsonOutput {
+		_ = output.RenderJSON(stdout, output.Document{Errors: []output.Error{{Message: message}}})
+		return code
+	}
+	fmt.Fprintf(stderr, "fzfind: %v\n", message)
+	return code
 }
 
 func visitedFlags(flags *flag.FlagSet) map[string]bool {
