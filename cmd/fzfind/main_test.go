@@ -27,8 +27,61 @@ func TestRunHelp(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Usage: fzfind") {
 		t.Fatalf("help output missing usage: %q", stdout.String())
 	}
+	for _, want := range []string{"Search flags:", "Query flags:", "Output/config flags:", "Remote flags:", "--json", "--dry-run"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("help output missing %q: %q", want, stdout.String())
+		}
+	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestRunUsageErrorsAreConsistent(t *testing.T) {
+	root := t.TempDir()
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"--path", root, "--definitely-unknown"}, &stdout, &stderr)
+
+	if code != 2 {
+		t.Fatalf("run returned %d, want 2", code)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if got := stderr.String(); !strings.Contains(got, "fzfind: flag provided but not defined") || !strings.Contains(got, "Try 'fzfind --help' for usage.") {
+		t.Fatalf("stderr = %q, want consistent usage error and help hint", got)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--path", root}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("run returned %d, want 2", code)
+	}
+	if got := stderr.String(); !strings.Contains(got, "fzfind: expected one query or at least one --require") || !strings.Contains(got, "Try 'fzfind --help' for usage.") {
+		t.Fatalf("stderr = %q, want consistent missing-query error and help hint", got)
+	}
+}
+
+func TestRunUsageErrorsCanRenderJSON(t *testing.T) {
+	root := t.TempDir()
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"--path", root, "--json"}, &stdout, &stderr)
+
+	if code != 2 {
+		t.Fatalf("run returned %d, want 2", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty for JSON errors", stderr.String())
+	}
+	var doc jsonDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("json error output is invalid: %v\n%s", err, stdout.String())
+	}
+	if len(doc.Errors) != 1 || !strings.Contains(doc.Errors[0].Message, "expected one query") {
+		t.Fatalf("errors = %+v, want missing-query JSON error", doc.Errors)
 	}
 }
 

@@ -28,7 +28,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fzfind", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 
 	root := flags.String("path", ".", "root directory to search")
 	configPath := flags.String("config", "", "path to JSON config file")
@@ -57,12 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.Var(&optional, "optional", "optional regex[:weight]; may be repeated")
 	flags.Var(&optional, "o", "optional regex[:weight]; may be repeated")
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "Usage: fzfind [options] [query]")
-		fmt.Fprintln(flags.Output())
-		fmt.Fprintln(flags.Output(), "Advanced fuzzy finder for file names and file contents.")
-		fmt.Fprintln(flags.Output())
-		fmt.Fprintln(flags.Output(), "Options:")
-		flags.PrintDefaults()
+		printUsage(flags.Output())
 	}
 
 	if wantsHelp(args) {
@@ -73,7 +68,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err == flag.ErrHelp {
 			return 0
 		}
-		return 2
+		return writeRunError(stdout, stderr, wantsJSON(args), 2, err.Error())
 	}
 
 	if *showVersion {
@@ -121,21 +116,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	if len(required) == 0 {
 		if flags.NArg() != 1 {
-			if *jsonOutput {
-				return writeRunError(stdout, stderr, true, 2, "expected one query or at least one --require")
-			}
-			fmt.Fprintln(stderr, "fzfind: expected one query or at least one --require")
-			flags.Usage()
-			return 2
+			return writeRunError(stdout, stderr, *jsonOutput, 2, "expected one query or at least one --require")
 		}
 		required = append(required, flags.Arg(0))
 	} else if flags.NArg() != 0 {
-		if *jsonOutput {
-			return writeRunError(stdout, stderr, true, 2, "positional query cannot be combined with --require")
-		}
-		fmt.Fprintln(stderr, "fzfind: positional query cannot be combined with --require")
-		flags.Usage()
-		return 2
+		return writeRunError(stdout, stderr, *jsonOutput, 2, "positional query cannot be combined with --require")
 	}
 
 	querySpec, err := query.CompileWithOptions(required, optional, settings.DefaultScope, settings.OptionalMode, query.CompileOptions{
@@ -363,7 +348,50 @@ func writeRunError(stdout, stderr io.Writer, jsonOutput bool, code int, message 
 		return code
 	}
 	fmt.Fprintf(stderr, "fzfind: %v\n", message)
+	if code == 2 {
+		fmt.Fprintln(stderr, "Try 'fzfind --help' for usage.")
+	}
 	return code
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: fzfind [flags] <query>")
+	fmt.Fprintln(w, "  fzfind [flags] --require <regex> [--optional <regex[:weight]>]")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Advanced fuzzy finder for file names, file contents, and remote Tailscale hosts.")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Search flags:")
+	fmt.Fprintln(w, "  --path <dir>              Root directory to search (default .)")
+	fmt.Fprintln(w, "  --include <glob>          Include glob; repeat or comma-separate")
+	fmt.Fprintln(w, "  --exclude <glob>          Exclude glob; repeat or comma-separate")
+	fmt.Fprintln(w, "  --hidden                  Include hidden files and directories")
+	fmt.Fprintln(w, "  --content, -c             Search file contents instead of file names")
+	fmt.Fprintln(w, "  --max-results <n>         Maximum ranked results; 0 means unlimited")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Query flags:")
+	fmt.Fprintln(w, "  --require, -r <regex>     Required regex; repeat to AND clauses")
+	fmt.Fprintln(w, "  --optional, -o <re[:w]>   Optional regex with optional weight")
+	fmt.Fprintln(w, "  --optional-mode <mode>    Optional behavior: boost, any, or all (default boost)")
+	fmt.Fprintln(w, "  --optional-weight <n>     Default optional weight (default 1)")
+	fmt.Fprintln(w, "  --scope <scope>           Default pattern scope: name, content, or both")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Output/config flags:")
+	fmt.Fprintln(w, "  --json                    Emit stable machine-readable JSON")
+	fmt.Fprintln(w, "  --config <file>           Load JSON config instead of discovery")
+	fmt.Fprintln(w, "  --version                 Print version and exit")
+	fmt.Fprintln(w, "  --help                    Show this help")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Remote flags:")
+	fmt.Fprintln(w, "  --remote <name>           Search a named remote target from config")
+	fmt.Fprintln(w, "  --all-remotes             Search all enabled remote targets")
+	fmt.Fprintln(w, "  --dry-run                 Print remote SSH command(s), do not execute")
+	fmt.Fprintln(w, "  --print-remote-cmd        Alias for --dry-run")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Examples:")
+	fmt.Fprintln(w, "  fzfind main")
+	fmt.Fprintln(w, "  fzfind --content --include '*.go' 'Runner interface'")
+	fmt.Fprintln(w, "  fzfind -r '.*\\.go$' -o 'test:5' --optional-mode any --scope name")
+	fmt.Fprintln(w, "  fzfind --json --content needle")
 }
 
 func visitedFlags(flags *flag.FlagSet) map[string]bool {
@@ -377,6 +405,15 @@ func visitedFlags(flags *flag.FlagSet) map[string]bool {
 func wantsHelp(args []string) bool {
 	for _, arg := range args {
 		if arg == "-h" || arg == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func wantsJSON(args []string) bool {
+	for _, arg := range args {
+		if arg == "--json" {
 			return true
 		}
 	}
