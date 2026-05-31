@@ -39,6 +39,34 @@ func Rank(query string, paths []string) []Result {
 	return results
 }
 
+// RankFuzzyQuery scores paths with a bare fuzzy filename query, then applies the
+// compiled regex query for optional gates and boosts.
+func RankFuzzyQuery(pattern string, q *query.Query, paths []string) []Result {
+	var results []Result
+	for _, path := range paths {
+		name := filepath.Base(path)
+		baseScore, ok := Score(pattern, name)
+		if !ok {
+			continue
+		}
+		eval, ok := q.Evaluate(query.Candidate{Name: name}, float64(baseScore))
+		if !ok {
+			continue
+		}
+		results = append(results, Result{Path: path, Name: name, Score: eval.Score})
+	}
+	slices.SortFunc(results, func(a, b Result) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	return results
+}
+
 // RankQuery scores paths with a compiled regex query and returns matching paths
 // ordered by descending score, then path for deterministic ties.
 func RankQuery(q *query.Query, paths []string) []Result {

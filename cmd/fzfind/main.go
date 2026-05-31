@@ -114,16 +114,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return writeRunError(stdout, stderr, *jsonOutput, 2, "--max-results must be non-negative")
 	}
 
-	if len(required) == 0 {
+	bareFilenameQuery := ""
+	requiredPatterns := []string(required)
+	if len(requiredPatterns) == 0 {
 		if flags.NArg() != 1 {
 			return writeRunError(stdout, stderr, *jsonOutput, 2, "expected one query or at least one --require")
 		}
-		required = append(required, flags.Arg(0))
+		if settings.Content {
+			requiredPatterns = append(requiredPatterns, flags.Arg(0))
+		} else {
+			bareFilenameQuery = flags.Arg(0)
+		}
 	} else if flags.NArg() != 0 {
 		return writeRunError(stdout, stderr, *jsonOutput, 2, "positional query cannot be combined with --require")
 	}
 
-	querySpec, err := query.CompileWithOptions(required, optional, settings.DefaultScope, settings.OptionalMode, query.CompileOptions{
+	compileRequired := requiredPatterns
+	if bareFilenameQuery != "" {
+		compileRequired = []string{"name:.*"}
+	}
+	querySpec, err := query.CompileWithOptions(compileRequired, optional, settings.DefaultScope, settings.OptionalMode, query.CompileOptions{
 		DefaultOptionalWeight: settings.DefaultOptionalWeight,
 	})
 	if err != nil {
@@ -139,7 +149,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *dryRun || *printRemoteCmd {
 		for _, target := range selectedRemotes {
-			remoteArgs := buildRemoteArgs(settings, target, required, optional)
+			remoteArgs := buildRemoteArgs(settings, target, bareFilenameQuery, requiredPatterns, optional)
 			argv, err := remote.BuildSSHCommand(target, remoteArgs)
 			if err != nil {
 				return writeRunError(stdout, stderr, *jsonOutput, 2, err.Error())
@@ -149,7 +159,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	doc, err := searchLocal(settings, querySpec)
+	doc, err := searchLocal(settings, querySpec, bareFilenameQuery)
 	if err != nil {
 		return writeRunError(stdout, stderr, *jsonOutput, 1, err.Error())
 	}
@@ -157,7 +167,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(selectedRemotes) > 0 {
 		runner := newRemoteRunner()
 		for _, target := range selectedRemotes {
-			remoteArgs := buildRemoteArgs(settings, target, required, optional)
+			remoteArgs := buildRemoteArgs(settings, target, bareFilenameQuery, requiredPatterns, optional)
 			remoteDoc, err := runner.Search(context.Background(), target, remoteArgs)
 			if err != nil {
 				remoteFailed = true
@@ -188,7 +198,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func searchLocal(settings config.Effective, querySpec *query.Query) (output.Document, error) {
+func searchLocal(settings config.Effective, querySpec *query.Query, bareFilenameQuery string) (output.Document, error) {
 	files, err := walk.Files(walk.Options{
 		Root:          settings.Root,
 		Includes:      settings.Includes,
@@ -222,7 +232,11 @@ func searchLocal(settings config.Effective, querySpec *query.Query) (output.Docu
 		paths = append(paths, file.Path)
 	}
 	doc := output.Document{}
-	for _, result := range match.RankQuery(querySpec, paths) {
+	results := match.RankQuery(querySpec, paths)
+	if bareFilenameQuery != "" {
+		results = match.RankFuzzyQuery(bareFilenameQuery, querySpec, paths)
+	}
+	for _, result := range results {
 		doc.Matches = append(doc.Matches, output.Match{Path: result.Path, Score: result.Score, Kind: output.KindFilename, MatchedText: result.Name})
 	}
 	return doc, nil
@@ -267,7 +281,7 @@ func selectRemoteTargets(targets []config.RemoteTarget, names []string, all bool
 	return selected, nil
 }
 
-func buildRemoteArgs(settings config.Effective, target config.RemoteTarget, required, optional []string) []string {
+func buildRemoteArgs(settings config.Effective, target config.RemoteTarget, bareFilenameQuery string, required, optional []string) []string {
 	args := []string{}
 	if strings.TrimSpace(target.Path) != "" {
 		args = append(args, "--path", target.Path)
@@ -301,6 +315,9 @@ func buildRemoteArgs(settings config.Effective, target config.RemoteTarget, requ
 	}
 	for _, pattern := range optional {
 		args = append(args, "--optional", pattern)
+	}
+	if bareFilenameQuery != "" {
+		args = append(args, "--json", bareFilenameQuery)
 	}
 	return args
 }
@@ -359,6 +376,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  fzfind [flags] --require <regex> [--optional <regex[:weight]>]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Advanced fuzzy finder for file names, file contents, and remote Tailscale hosts.")
+	fmt.Fprintln(w, "Bare filename queries use subsequence fuzzy matching; -r/--require uses regex matching.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Search flags:")
 	fmt.Fprintln(w, "  --path <dir>              Root directory to search (default .)")

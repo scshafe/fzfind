@@ -103,13 +103,13 @@ func TestRunVersion(t *testing.T) {
 
 func TestRunSearchPrintsRankedFileNames(t *testing.T) {
 	root := t.TempDir()
-	writeSearchFile(t, root, "cmd/fuzzy_finder.go")
-	writeSearchFile(t, root, "docs/finder-file.go")
-	writeSearchFile(t, root, "vendor/fuzzy_finder.go")
-	writeSearchFile(t, root, ".fuzzy_finder.go")
+	writeSearchFile(t, root, "config.go")
+	writeSearchFile(t, root, "command.go")
+	writeSearchFile(t, root, "vendor/config.go")
+	writeSearchFile(t, root, ".config.go")
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--path", root, "f.*f"}, &stdout, &stderr)
+	code := run([]string{"--path", root, "cnfg"}, &stdout, &stderr)
 
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
@@ -117,10 +117,18 @@ func TestRunSearchPrintsRankedFileNames(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
-	const want = "score=    1.00  kind=filename  path=cmd/fuzzy_finder.go\n" +
-		"score=    1.00  kind=filename  path=docs/finder-file.go\n"
-	if got := stdout.String(); got != want {
-		t.Fatalf("search output = %q, want %q", got, want)
+	if got, want := humanPaths(stdout.String()), []string{"config.go"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("search output = %v, want %v", got, want)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"--path", root, "-r", "cnfg"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("regex run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if got := humanPaths(stdout.String()); len(got) != 0 {
+		t.Fatalf("regex output = %v, want no cnfg regex match", got)
 	}
 }
 
@@ -131,12 +139,12 @@ func TestRunSearchSupportsIncludeExcludeAndHidden(t *testing.T) {
 	writeSearchFile(t, root, "cmd/fuzzy_finder_test.go")
 
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"--path", root, "--hidden", "--include", "*.go", "--exclude", "*_test.go", "f.*f"}, &stdout, &stderr)
+	code := run([]string{"--path", root, "--hidden", "--include", "*.go", "--exclude", "*_test.go", "ff"}, &stdout, &stderr)
 
 	if code != 0 {
 		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
 	}
-	if got, want := humanPaths(stdout.String()), []string{".fuzzy_finder.go", "cmd/fuzzy_finder.go"}; !reflect.DeepEqual(got, want) {
+	if got, want := humanPaths(stdout.String()), []string{"cmd/fuzzy_finder.go", ".fuzzy_finder.go"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("search output = %v, want %v", got, want)
 	}
 }
@@ -384,7 +392,7 @@ func TestRunRemoteAggregatesAndTagsJSONResults(t *testing.T) {
 	if len(runner.calls) != 1 {
 		t.Fatalf("runner calls = %d, want 1", len(runner.calls))
 	}
-	if got, want := runner.calls[0].args, []string{"--path", "/srv/code", "--require", "alpha"}; !reflect.DeepEqual(got, want) {
+	if got, want := runner.calls[0].args, []string{"--path", "/srv/code", "--json", "alpha"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("remote args = %#v, want %#v", got, want)
 	}
 	var doc jsonDocument

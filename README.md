@@ -32,14 +32,16 @@ Show CLI help:
 Search ranked file names under this repo:
 
 ```sh
-./bin/fzfind --path . --include '*.go' main
+./bin/fzfind --path . --include '*.go' cnfg
 ```
+
+Bare filename queries use subsequence fuzzy matching, so `cnfg` matches `config.go` even though it is not a regex match. Use `-r`/`--require` when you want explicit regex matching.
 
 Example output:
 
 ```text
-score=  143.00  kind=filename  path=cmd/fzfind/main.go
-score=  138.00  kind=filename  path=cmd/fzfind/main_test.go
+score=  103.00  kind=filename  path=internal/config/config.go
+score=   98.00  kind=filename  path=internal/config/config_test.go
 ```
 
 ### Content Search
@@ -151,7 +153,7 @@ rm "$tmpcfg"
 Dry-run output is the SSH argv rendered for review, for example:
 
 ```text
-ssh -i /home/cole/.ssh/fzfind cole@devbox.tailnet-name.ts.net fzfind --path /srv/project --require main --json
+ssh -i /home/cole/.ssh/fzfind cole@devbox.tailnet-name.ts.net fzfind --path /srv/project --json main
 ```
 
 Live remote runs merge local and remote results. Remote matches, skips, and errors include `source` with the remote target name.
