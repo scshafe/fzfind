@@ -1,2 +1,2 @@
-// Package walk will own filesystem traversal and path scoping for fzfind.
+// Package walk owns filesystem traversal and path scoping for fzfind.
 package walk

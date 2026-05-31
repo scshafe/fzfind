@@ -1,2 +1,2 @@
-// Package match will own fuzzy scoring and ranking primitives for fzfind.
+// Package match owns fuzzy scoring and ranking primitives for fzfind.
 package match

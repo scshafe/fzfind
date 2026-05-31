@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+
+	"fzfind/internal/match"
+	"fzfind/internal/walk"
 )
 
 const version = "0.1.0-dev"
@@ -17,7 +21,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fzfind", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 
+	root := flags.String("path", ".", "root directory to search")
 	showVersion := flags.Bool("version", false, "print version and exit")
+	includeHidden := flags.Bool("hidden", false, "include hidden files and directories")
+	var includes stringList
+	var excludes stringList
+	flags.Var(&includes, "include", "include glob; may be repeated or comma-separated")
+	flags.Var(&excludes, "exclude", "exclude glob; may be repeated or comma-separated")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: fzfind [options] [query]")
 		fmt.Fprintln(flags.Output())
@@ -43,7 +53,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	fmt.Fprintln(stdout, "fzfind scaffold ready; search implementation pending")
+	if flags.NArg() != 1 {
+		fmt.Fprintln(stderr, "fzfind: expected exactly one query")
+		flags.Usage()
+		return 2
+	}
+
+	files, err := walk.Files(walk.Options{
+		Root:          *root,
+		Includes:      includes,
+		Excludes:      excludes,
+		IncludeHidden: *includeHidden,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fzfind: %v\n", err)
+		return 1
+	}
+
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.Path)
+	}
+	for _, result := range match.Rank(flags.Arg(0), paths) {
+		fmt.Fprintln(stdout, result.Path)
+	}
 	return 0
 }
 
@@ -54,4 +87,20 @@ func wantsHelp(args []string) bool {
 		}
 	}
 	return false
+}
+
+type stringList []string
+
+func (l *stringList) String() string {
+	return strings.Join(*l, ",")
+}
+
+func (l *stringList) Set(value string) error {
+	for _, part := range strings.Split(value, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			*l = append(*l, part)
+		}
+	}
+	return nil
 }

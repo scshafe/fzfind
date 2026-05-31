@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,4 +39,64 @@ func TestRunVersion(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
+}
+
+func TestRunSearchPrintsRankedFileNames(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFile(t, root, "cmd/fuzzy_finder.go")
+	writeSearchFile(t, root, "docs/finder-file.go")
+	writeSearchFile(t, root, "vendor/fuzzy_finder.go")
+	writeSearchFile(t, root, ".fuzzy_finder.go")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "ff"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if got, want := nonEmptyLines(stdout.String()), []string{"cmd/fuzzy_finder.go", "docs/finder-file.go"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("search output = %v, want %v", got, want)
+	}
+}
+
+func TestRunSearchSupportsIncludeExcludeAndHidden(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFile(t, root, ".fuzzy_finder.go")
+	writeSearchFile(t, root, "cmd/fuzzy_finder.go")
+	writeSearchFile(t, root, "cmd/fuzzy_finder_test.go")
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "--hidden", "--include", "*.go", "--exclude", "*_test.go", "ff"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if got, want := nonEmptyLines(stdout.String()), []string{"cmd/fuzzy_finder.go", ".fuzzy_finder.go"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("search output = %v, want %v", got, want)
+	}
+}
+
+func writeSearchFile(t *testing.T, root, rel string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nonEmptyLines(s string) []string {
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
