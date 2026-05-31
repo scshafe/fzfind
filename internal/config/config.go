@@ -42,19 +42,33 @@ type Ranking struct {
 }
 
 type RemoteTarget struct {
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Host      string `json:"host"`
-	Container string `json:"container,omitempty"`
-	Path      string `json:"path,omitempty"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Host         string `json:"host"`
+	User         string `json:"user,omitempty"`
+	IdentityFile string `json:"identity_file,omitempty"`
+	Container    string `json:"container,omitempty"`
+	Path         string `json:"path,omitempty"`
+	Enabled      bool   `json:"enabled"`
 }
 
 type fileConfig struct {
-	Includes      []string       `json:"include"`
-	Excludes      []string       `json:"exclude"`
-	Search        searchConfig   `json:"search"`
-	Ranking       rankingConfig  `json:"ranking"`
-	RemoteTargets []RemoteTarget `json:"remote_targets"`
+	Includes      []string             `json:"include"`
+	Excludes      []string             `json:"exclude"`
+	Search        searchConfig         `json:"search"`
+	Ranking       rankingConfig        `json:"ranking"`
+	RemoteTargets []remoteTargetConfig `json:"remote_targets"`
+}
+
+type remoteTargetConfig struct {
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Host         string `json:"host"`
+	User         string `json:"user"`
+	IdentityFile string `json:"identity_file"`
+	Container    string `json:"container,omitempty"`
+	Path         string `json:"path,omitempty"`
+	Enabled      *bool  `json:"enabled"`
 }
 
 type searchConfig struct {
@@ -214,12 +228,38 @@ func apply(effective *Effective, cfg fileConfig) error {
 		effective.Ranking.MaxResults = *cfg.Ranking.MaxResults
 	}
 	if cfg.RemoteTargets != nil {
-		if err := validateRemoteTargets(cfg.RemoteTargets); err != nil {
+		targets := remoteTargets(cfg.RemoteTargets)
+		if err := validateRemoteTargets(targets); err != nil {
 			return err
 		}
-		effective.RemoteTargets = slices.Clone(cfg.RemoteTargets)
+		effective.RemoteTargets = targets
 	}
 	return nil
+}
+
+func remoteTargets(cfg []remoteTargetConfig) []RemoteTarget {
+	targets := make([]RemoteTarget, 0, len(cfg))
+	for _, target := range cfg {
+		enabled := true
+		if target.Enabled != nil {
+			enabled = *target.Enabled
+		}
+		kind := strings.TrimSpace(target.Kind)
+		if kind == "" {
+			kind = "host"
+		}
+		targets = append(targets, RemoteTarget{
+			Name:         strings.TrimSpace(target.Name),
+			Kind:         kind,
+			Host:         strings.TrimSpace(target.Host),
+			User:         strings.TrimSpace(target.User),
+			IdentityFile: strings.TrimSpace(target.IdentityFile),
+			Container:    strings.TrimSpace(target.Container),
+			Path:         strings.TrimSpace(target.Path),
+			Enabled:      enabled,
+		})
+	}
+	return targets
 }
 
 func validatePatterns(name string, patterns []string) error {
@@ -267,7 +307,7 @@ func validateRemoteTargets(targets []RemoteTarget) error {
 		if strings.TrimSpace(target.Host) == "" {
 			return fmt.Errorf("remote target %q host must not be empty", name)
 		}
-		switch target.Kind {
+		switch strings.TrimSpace(target.Kind) {
 		case "host":
 			if strings.TrimSpace(target.Container) != "" {
 				return fmt.Errorf("remote target %q container is only valid for kind container", name)

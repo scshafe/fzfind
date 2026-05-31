@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"fzfind/internal/config"
+	"fzfind/internal/output"
+	"fzfind/internal/remote"
 )
 
 func TestRunHelp(t *testing.T) {
@@ -262,6 +268,116 @@ func TestRunJSONOutputIsValidStableAndDocumented(t *testing.T) {
 	}
 }
 
+func TestRunRemoteDryRunPrintsSSHCommandWithoutExecuting(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	configPath := filepath.Join(root, "fzfind.json")
+	if err := os.WriteFile(configPath, []byte(`{
+		"include": ["*.go"],
+		"search": {"content": true},
+		"remote_targets": [{
+			"name": "dev",
+			"host": "dev.tailnet.ts.net",
+			"user": "cole",
+			"identity_file": "/home/cole/.ssh/fzfind",
+			"path": "/srv/code",
+			"enabled": true
+		}]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRemoteRunner{}
+	restore := useRemoteRunner(runner)
+	defer restore()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--config", configPath, "--remote", "dev", "--dry-run", "--require", "alpha", "--optional", "beta:2"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("runner calls = %d, want none for dry-run", len(runner.calls))
+	}
+	const want = "ssh -i /home/cole/.ssh/fzfind cole@dev.tailnet.ts.net fzfind --path /srv/code --include '*.go' --content --require alpha --optional beta:2 --json\n"
+	if got := stdout.String(); got != want {
+		t.Fatalf("dry-run command = %q, want %q", got, want)
+	}
+}
+
+func TestRunRemoteAggregatesAndTagsJSONResults(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	writeSearchFile(t, root, "alpha_local.go")
+	writeSearchConfig(t, root, `{
+		"remote_targets": [{"name": "dev", "host": "dev.tailnet.ts.net", "path": "/srv/code", "enabled": true}]
+	}`)
+	runner := &fakeRemoteRunner{documents: []output.Document{{Matches: []output.Match{{Path: "remote_alpha.go", Score: 999, Kind: output.KindFilename, MatchedText: "remote_alpha.go"}}}}}
+	restore := useRemoteRunner(runner)
+	defer restore()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "--remote", "dev", "--json", "alpha"}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("runner calls = %d, want 1", len(runner.calls))
+	}
+	if got, want := runner.calls[0].args, []string{"--path", "/srv/code", "--require", "alpha"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("remote args = %#v, want %#v", got, want)
+	}
+	var doc jsonDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("json output is invalid: %v\n%s", err, stdout.String())
+	}
+	if len(doc.Matches) != 2 {
+		t.Fatalf("matches = %+v, want local plus remote", doc.Matches)
+	}
+	if doc.Matches[0].Path != "remote_alpha.go" || doc.Matches[0].Source != "dev" {
+		t.Fatalf("top match = %+v, want tagged remote result", doc.Matches[0])
+	}
+	if doc.Matches[1].Path != "alpha_local.go" || doc.Matches[1].Source != "" {
+		t.Fatalf("local match = %+v, want untagged local result", doc.Matches[1])
+	}
+}
+
+func TestRunRemoteFailureReturnsJSONError(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	writeSearchFile(t, root, "alpha.go")
+	writeSearchConfig(t, root, `{
+		"remote_targets": [{"name": "dev", "host": "dev.tailnet.ts.net", "enabled": true}]
+	}`)
+	runner := &fakeRemoteRunner{err: errors.New("host unreachable")}
+	restore := useRemoteRunner(runner)
+	defer restore()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--path", root, "--remote", "dev", "--json", "alpha"}, &stdout, &stderr)
+
+	if code != 1 {
+		t.Fatalf("run returned %d, want 1", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty for JSON errors", stderr.String())
+	}
+	var doc jsonDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("json output is invalid: %v\n%s", err, stdout.String())
+	}
+	if len(doc.Errors) != 1 || doc.Errors[0].Source != "dev" || !strings.Contains(doc.Errors[0].Message, "host unreachable") {
+		t.Fatalf("errors = %+v, want tagged remote failure", doc.Errors)
+	}
+}
+
 type jsonDocument struct {
 	Matches []jsonMatch `json:"matches"`
 	Skips   []jsonSkip  `json:"skips"`
@@ -274,15 +390,18 @@ type jsonMatch struct {
 	Kind        string  `json:"kind"`
 	Line        *int    `json:"line"`
 	MatchedText string  `json:"matched_text"`
+	Source      string  `json:"source"`
 }
 
 type jsonSkip struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	Source string `json:"source"`
 }
 
 type jsonError struct {
 	Message string `json:"message"`
+	Source  string `json:"source"`
 }
 
 func TestRunRejectsInvalidRegex(t *testing.T) {
@@ -347,4 +466,34 @@ func humanPaths(s string) []string {
 		paths = append(paths, path)
 	}
 	return paths
+}
+
+type fakeRemoteRunner struct {
+	documents []output.Document
+	err       error
+	calls     []fakeRemoteCall
+}
+
+type fakeRemoteCall struct {
+	target config.RemoteTarget
+	args   []string
+}
+
+func (r *fakeRemoteRunner) Search(_ context.Context, target config.RemoteTarget, args []string) (output.Document, error) {
+	r.calls = append(r.calls, fakeRemoteCall{target: target, args: append([]string(nil), args...)})
+	if r.err != nil {
+		return output.Document{}, r.err
+	}
+	if len(r.documents) == 0 {
+		return output.Document{}, nil
+	}
+	doc := r.documents[0]
+	r.documents = r.documents[1:]
+	return doc, nil
+}
+
+func useRemoteRunner(runner *fakeRemoteRunner) func() {
+	previous := newRemoteRunner
+	newRemoteRunner = func() remote.Runner { return runner }
+	return func() { newRemoteRunner = previous }
 }

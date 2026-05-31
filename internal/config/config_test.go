@@ -35,14 +35,14 @@ func TestLoadMergesHomeThenRootConfig(t *testing.T) {
 	writeConfig(t, home, `{
 		"include": ["*.md"],
 		"search": {"optional_mode": "any", "optional_weight": 3},
-		"remote_targets": [{"name": "home", "kind": "host", "host": "home.ts.net"}]
+		"remote_targets": [{"name": "home", "host": "home.ts.net"}]
 	}`)
 	writeConfig(t, root, `{
 		"include": ["*.go"],
 		"exclude": ["*_test.go"],
 		"search": {"scope": "name", "hidden": true},
 		"ranking": {"max_results": 5},
-		"remote_targets": [{"name": "app", "kind": "container", "host": "dev.ts.net", "container": "api"}]
+		"remote_targets": [{"name": "app", "kind": "container", "host": "dev.ts.net", "user": "cole", "identity_file": "/keys/app", "container": "api", "enabled": false}]
 	}`)
 
 	got, err := Load(Options{Root: root})
@@ -56,7 +56,7 @@ func TestLoadMergesHomeThenRootConfig(t *testing.T) {
 	if !got.IncludeHidden || got.DefaultScope != query.ScopeName || got.OptionalMode != query.ModeAny || got.DefaultOptionalWeight != 3 || got.Ranking.MaxResults != 5 {
 		t.Fatalf("merged settings = %+v", got)
 	}
-	if got.RemoteTargets[0].Name != "app" || got.RemoteTargets[0].Kind != "container" {
+	if got.RemoteTargets[0].Name != "app" || got.RemoteTargets[0].Kind != "container" || got.RemoteTargets[0].User != "cole" || got.RemoteTargets[0].IdentityFile != "/keys/app" || got.RemoteTargets[0].Enabled {
 		t.Fatalf("remote targets = %+v, want root override", got.RemoteTargets)
 	}
 }
