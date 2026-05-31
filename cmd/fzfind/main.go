@@ -9,6 +9,7 @@ import (
 
 	"fzfind/internal/content"
 	"fzfind/internal/match"
+	"fzfind/internal/query"
 	"fzfind/internal/walk"
 )
 
@@ -27,10 +28,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	includeHidden := flags.Bool("hidden", false, "include hidden files and directories")
 	contentMode := flags.Bool("content", false, "search file contents instead of file names")
 	flags.BoolVar(contentMode, "c", false, "search file contents instead of file names")
+	optionalMode := flags.String("optional-mode", string(query.ModeBoost), "optional pattern mode: boost, any, or all")
+	scope := flags.String("scope", string(query.ScopeBoth), "default pattern scope: name, content, or both")
 	var includes stringList
 	var excludes stringList
+	var required stringList
+	var optional stringList
 	flags.Var(&includes, "include", "include glob; may be repeated or comma-separated")
 	flags.Var(&excludes, "exclude", "exclude glob; may be repeated or comma-separated")
+	flags.Var(&required, "require", "required regex; may be repeated and is ANDed")
+	flags.Var(&required, "r", "required regex; may be repeated and is ANDed")
+	flags.Var(&optional, "optional", "optional regex[:weight]; may be repeated")
+	flags.Var(&optional, "o", "optional regex[:weight]; may be repeated")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: fzfind [options] [query]")
 		fmt.Fprintln(flags.Output())
@@ -56,9 +65,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	if flags.NArg() != 1 {
-		fmt.Fprintln(stderr, "fzfind: expected exactly one query")
+	if len(required) == 0 {
+		if flags.NArg() != 1 {
+			fmt.Fprintln(stderr, "fzfind: expected one query or at least one --require")
+			flags.Usage()
+			return 2
+		}
+		required = append(required, flags.Arg(0))
+	} else if flags.NArg() != 0 {
+		fmt.Fprintln(stderr, "fzfind: positional query cannot be combined with --require")
 		flags.Usage()
+		return 2
+	}
+
+	querySpec, err := query.Compile(required, optional, query.Scope(*scope), query.OptionalMode(*optionalMode))
+	if err != nil {
+		fmt.Fprintf(stderr, "fzfind: %v\n", err)
 		return 2
 	}
 
@@ -75,8 +97,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	if *contentMode {
 		result, err := content.Search(content.Options{
-			Query: flags.Arg(0),
-			Files: files,
+			QuerySpec: querySpec,
+			Files:     files,
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "fzfind: %v\n", err)
@@ -92,7 +114,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, file := range files {
 		paths = append(paths, file.Path)
 	}
-	for _, result := range match.Rank(flags.Arg(0), paths) {
+	for _, result := range match.RankQuery(querySpec, paths) {
 		fmt.Fprintln(stdout, result.Path)
 	}
 	return 0

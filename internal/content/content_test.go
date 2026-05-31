@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"fzfind/internal/query"
 	"fzfind/internal/walk"
 )
 
@@ -84,6 +85,25 @@ func TestSearchHandlesNonUTF8Gracefully(t *testing.T) {
 	}
 }
 
+func TestSearchRanksOptionalRegexBoosts(t *testing.T) {
+	root := t.TempDir()
+	plain := writeContentFile(t, root, "plain.txt", []byte("needle only\n"))
+	boosted := writeContentFile(t, root, "boosted.txt", []byte("needle with bonus\n"))
+	querySpec, err := query.Compile([]string{"needle"}, []string{"bonus:50"}, query.ScopeBoth, query.ModeBoost)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Search(Options{QuerySpec: querySpec, Files: []walk.File{plain, boosted}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := resultPaths(result.Matches), []string{"boosted.txt", "plain.txt"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ranked paths = %v, want %v", got, want)
+	}
+}
+
 func writeContentFile(t *testing.T, root, rel string, data []byte) walk.File {
 	t.Helper()
 	abs := filepath.Join(root, filepath.FromSlash(rel))
@@ -94,4 +114,12 @@ func writeContentFile(t *testing.T, root, rel string, data []byte) walk.File {
 		t.Fatal(err)
 	}
 	return walk.File{Path: rel, AbsolutePath: abs}
+}
+
+func resultPaths(results []Result) []string {
+	paths := make([]string, len(results))
+	for i, result := range results {
+		paths[i] = result.Path
+	}
+	return paths
 }

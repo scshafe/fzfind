@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"fzfind/internal/match"
+	"fzfind/internal/query"
 	"fzfind/internal/walk"
 )
 
@@ -26,6 +28,7 @@ const (
 // Options controls in-document search over an already scoped file list.
 type Options struct {
 	Query        string
+	QuerySpec    *query.Query
 	Files        []walk.File
 	MaxFileSize  int64
 	ContextLines int
@@ -39,7 +42,7 @@ type Result struct {
 	Line       string
 	Before     []string
 	After      []string
-	Score      int
+	Score      float64
 }
 
 // SkippedFile records a file that was intentionally not searched.
@@ -57,8 +60,19 @@ type SearchResult struct {
 // Search scans text files for fuzzy line matches. The caller supplies files from
 // walk.Files so include/exclude and hidden-file scoping stays shared.
 func Search(opts Options) (SearchResult, error) {
-	query := strings.TrimSpace(opts.Query)
-	if query == "" {
+	querySpec := opts.QuerySpec
+	if querySpec == nil {
+		queryText := strings.TrimSpace(opts.Query)
+		if queryText == "" {
+			return SearchResult{}, errors.New("content query is empty")
+		}
+		var err error
+		querySpec, err = query.Compile([]string{queryText}, nil, query.ScopeBoth, query.ModeBoost)
+		if err != nil {
+			return SearchResult{}, err
+		}
+	}
+	if len(querySpec.Required) == 0 {
 		return SearchResult{}, errors.New("content query is empty")
 	}
 	maxSize := opts.MaxFileSize
@@ -75,7 +89,7 @@ func Search(opts Options) (SearchResult, error) {
 
 	var result SearchResult
 	for _, file := range opts.Files {
-		matches, skipped, err := searchFile(query, file, maxSize, contextLines)
+		matches, skipped, err := searchFile(querySpec, file, maxSize, contextLines)
 		if err != nil {
 			return SearchResult{}, err
 		}
@@ -85,10 +99,22 @@ func Search(opts Options) (SearchResult, error) {
 		}
 		result.Matches = append(result.Matches, matches...)
 	}
+	slices.SortFunc(result.Matches, func(a, b Result) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
+		}
+		if a.Path != b.Path {
+			return strings.Compare(a.Path, b.Path)
+		}
+		return a.LineNumber - b.LineNumber
+	})
 	return result, nil
 }
 
-func searchFile(query string, file walk.File, maxSize int64, contextLines int) ([]Result, *SkippedFile, error) {
+func searchFile(querySpec *query.Query, file walk.File, maxSize int64, contextLines int) ([]Result, *SkippedFile, error) {
 	info, err := os.Stat(file.AbsolutePath)
 	if err != nil {
 		return nil, nil, err
@@ -108,7 +134,9 @@ func searchFile(query string, file walk.File, maxSize int64, contextLines int) (
 	lines := splitLines(strings.ToValidUTF8(string(data), "?"))
 	var results []Result
 	for i, line := range lines {
-		score, ok := match.Score(query, line)
+		candidate := query.Candidate{Name: filepath.Base(file.Path), Content: []string{line}}
+		baseScore := querySpec.BaseScore(candidate, match.Score)
+		eval, ok := querySpec.Evaluate(candidate, baseScore)
 		if !ok {
 			continue
 		}
@@ -119,7 +147,7 @@ func searchFile(query string, file walk.File, maxSize int64, contextLines int) (
 			Line:       line,
 			Before:     contextBefore(lines, i, contextLines),
 			After:      contextAfter(lines, i, contextLines),
-			Score:      score,
+			Score:      eval.Score,
 		})
 	}
 	return results, nil, nil

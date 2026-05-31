@@ -1,2 +1,2 @@
-// Package query will own query parsing and evaluation for fzfind.
+// Package query parses and evaluates fzfind regex query clauses.
 package query
