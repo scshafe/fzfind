@@ -1,6 +1,6 @@
 # fzfind
 
-fzfind is a Go CLI for fuzzy file-name search, in-document search, flexible regex query composition, scriptable JSON output, and dry-runable remote search over SSH to Tailscale hosts. It is intentionally non-GUI: `--json` is the stable contract a future GUI can wrap.
+fzfind is a Go CLI and thin HTTP server for fuzzy file-name search, in-document search, flexible regex query composition, scriptable JSON output, and remote search over SSH or HTTP. It is intentionally non-GUI: `--json` is the stable contract a future GUI or separate system can wrap.
 
 ## Build
 
@@ -109,6 +109,11 @@ Config shape:
   "ranking": {
     "max_results": 20
   },
+  "server": {
+    "addr": "127.0.0.1:17893",
+    "url": "http://127.0.0.1:17893",
+    "auth_token": "optional-shared-token"
+  },
   "remote_targets": [
     {
       "name": "devbox",
@@ -135,6 +140,34 @@ Top-level fields:
 - `matches`: ranked results with `path`, `score`, `kind` (`filename` or `content`), `line`, `matched_text`, and optional `source` for remote hits.
 - `skips`: skipped content files with `path`, `reason` (`binary` or `large`), and optional `source`.
 - `errors`: non-fatal or fatal search errors with `message` and optional `source`.
+
+### HTTP Server And Client Mode
+
+Start a local HTTP server on loopback:
+
+```sh
+./bin/fzfind serve --addr 127.0.0.1:17893
+```
+
+Endpoints:
+
+- `GET /healthz`: returns `{"ok":true}` without authentication.
+- `POST /search`: accepts the same search parameters as the CLI and returns the existing `output.Document` JSON contract.
+
+Protect `/search` with an optional bearer token:
+
+```sh
+./bin/fzfind serve --addr 127.0.0.1:17893 --auth-token "$FZFIND_TOKEN"
+```
+
+Use another machine or process as an HTTP client by setting `--server`. The CLI posts the query to `/search`, then renders the returned document as JSON or human output according to the local `--json` flag:
+
+```sh
+./bin/fzfind --server http://host:17893 --auth-token "$FZFIND_TOKEN" --json \
+  --path /srv/project --include '*.go' --content 'Runner interface'
+```
+
+Config can also provide `server.url`, `server.addr`, and `server.auth_token`; CLI flags override config values.
 
 ### Remote Targets
 

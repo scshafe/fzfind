@@ -42,6 +42,7 @@ func TestLoadMergesHomeThenRootConfig(t *testing.T) {
 		"exclude": ["*_test.go"],
 		"search": {"scope": "name", "hidden": true},
 		"ranking": {"max_results": 5},
+		"server": {"addr": "127.0.0.1:19000", "url": "http://127.0.0.1:19000", "auth_token": "secret"},
 		"remote_targets": [{"name": "app", "kind": "container", "host": "dev.ts.net", "user": "cole", "identity_file": "/keys/app", "container": "api", "enabled": false}]
 	}`)
 
@@ -58,6 +59,9 @@ func TestLoadMergesHomeThenRootConfig(t *testing.T) {
 	}
 	if got.RemoteTargets[0].Name != "app" || got.RemoteTargets[0].Kind != "container" || got.RemoteTargets[0].User != "cole" || got.RemoteTargets[0].IdentityFile != "/keys/app" || got.RemoteTargets[0].Enabled {
 		t.Fatalf("remote targets = %+v, want root override", got.RemoteTargets)
+	}
+	if got.Server.Addr != "127.0.0.1:19000" || got.Server.URL != "http://127.0.0.1:19000" || got.Server.AuthToken != "secret" {
+		t.Fatalf("server config = %+v, want root server settings", got.Server)
 	}
 }
 

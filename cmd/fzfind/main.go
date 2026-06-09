@@ -27,6 +27,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "serve" {
+		return runServe(args[1:], stdout, stderr)
+	}
+
 	flags := flag.NewFlagSet("fzfind", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 
@@ -37,6 +41,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	contentMode := flags.Bool("content", false, "search file contents instead of file names")
 	flags.BoolVar(contentMode, "c", false, "search file contents instead of file names")
 	jsonOutput := flags.Bool("json", false, "emit stable machine-readable JSON")
+	serverURL := flags.String("server", "", "HTTP server URL to query instead of searching locally")
+	authToken := flags.String("auth-token", "", "bearer token for HTTP server mode")
 	allRemotes := flags.Bool("all-remotes", false, "search all enabled remote targets from config")
 	dryRun := flags.Bool("dry-run", false, "print remote SSH command(s) without executing them")
 	printRemoteCmd := flags.Bool("print-remote-cmd", false, "print remote SSH command(s) without executing them")
@@ -110,6 +116,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if flagSet["max-results"] {
 		settings.Ranking.MaxResults = *maxResults
 	}
+	if flagSet["server"] {
+		settings.Server.URL = strings.TrimSpace(*serverURL)
+	}
+	if flagSet["auth-token"] {
+		settings.Server.AuthToken = strings.TrimSpace(*authToken)
+	}
+	if flagSet["server"] && settings.Server.URL == "" {
+		return writeRunError(stdout, stderr, *jsonOutput, 2, "--server requires a URL")
+	}
 	if settings.Ranking.MaxResults < 0 {
 		return writeRunError(stdout, stderr, *jsonOutput, 2, "--max-results must be non-negative")
 	}
@@ -129,13 +144,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return writeRunError(stdout, stderr, *jsonOutput, 2, "positional query cannot be combined with --require")
 	}
 
-	compileRequired := requiredPatterns
-	if bareFilenameQuery != "" {
-		compileRequired = []string{"name:.*"}
-	}
-	querySpec, err := query.CompileWithOptions(compileRequired, optional, settings.DefaultScope, settings.OptionalMode, query.CompileOptions{
-		DefaultOptionalWeight: settings.DefaultOptionalWeight,
-	})
+	searchSpec := buildSearchRequest(settings, bareFilenameQuery, requiredPatterns, optional)
+	compiledSettings, querySpec, compiledBareFilenameQuery, err := compileSearchRequest(searchSpec)
 	if err != nil {
 		return writeRunError(stdout, stderr, *jsonOutput, 2, err.Error())
 	}
@@ -146,6 +156,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if (*dryRun || *printRemoteCmd) && len(selectedRemotes) == 0 {
 		return writeRunError(stdout, stderr, *jsonOutput, 2, "--dry-run requires --remote or --all-remotes")
+	}
+	if strings.TrimSpace(settings.Server.URL) != "" && len(selectedRemotes) > 0 {
+		return writeRunError(stdout, stderr, *jsonOutput, 2, "--server cannot be combined with --remote or --all-remotes")
 	}
 	if *dryRun || *printRemoteCmd {
 		for _, target := range selectedRemotes {
@@ -159,7 +172,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	doc, err := searchLocal(settings, querySpec, bareFilenameQuery)
+	if strings.TrimSpace(settings.Server.URL) != "" {
+		doc, err := searchServer(context.Background(), settings.Server.URL, settings.Server.AuthToken, searchSpec)
+		if err != nil {
+			if *jsonOutput {
+				if len(doc.Errors) == 0 {
+					doc.Errors = append(doc.Errors, output.Error{Message: err.Error()})
+				}
+				_ = output.RenderJSON(stdout, doc)
+				return 1
+			}
+			fmt.Fprintf(stderr, "fzfind: %s\n", err.Error())
+			return 1
+		}
+		renderDocument(stdout, stderr, *jsonOutput, doc)
+		return 0
+	}
+
+	doc, err := searchLocal(compiledSettings, querySpec, compiledBareFilenameQuery)
 	if err != nil {
 		return writeRunError(stdout, stderr, *jsonOutput, 1, err.Error())
 	}
@@ -179,23 +209,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		sortMatches(doc.Matches)
 	}
-	trimMatches(&doc, settings.Ranking.MaxResults)
-	if *jsonOutput {
-		_ = output.RenderJSON(stdout, doc)
-	} else {
-		_ = output.RenderHuman(stdout, doc)
-		for _, runErr := range doc.Errors {
-			if runErr.Source != "" {
-				fmt.Fprintf(stderr, "fzfind: remote %s: %s\n", runErr.Source, runErr.Message)
-			} else {
-				fmt.Fprintf(stderr, "fzfind: %s\n", runErr.Message)
-			}
-		}
-	}
+	trimMatches(&doc, compiledSettings.Ranking.MaxResults)
+	renderDocument(stdout, stderr, *jsonOutput, doc)
 	if remoteFailed {
 		return 1
 	}
 	return 0
+}
+
+func renderDocument(stdout, stderr io.Writer, jsonOutput bool, doc output.Document) {
+	if jsonOutput {
+		_ = output.RenderJSON(stdout, doc)
+		return
+	}
+	_ = output.RenderHuman(stdout, doc)
+	for _, runErr := range doc.Errors {
+		if runErr.Source != "" {
+			fmt.Fprintf(stderr, "fzfind: remote %s: %s\n", runErr.Source, runErr.Message)
+		} else {
+			fmt.Fprintf(stderr, "fzfind: %s\n", runErr.Message)
+		}
+	}
 }
 
 func searchLocal(settings config.Effective, querySpec *query.Query, bareFilenameQuery string) (output.Document, error) {
@@ -396,8 +430,11 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Output/config flags:")
 	fmt.Fprintln(w, "  --json                    Emit stable machine-readable JSON")
 	fmt.Fprintln(w, "  --config <file>           Load JSON config instead of discovery")
+	fmt.Fprintln(w, "  --server <url>            Query an HTTP fzfind server instead of local search")
+	fmt.Fprintln(w, "  --auth-token <token>      Bearer token for HTTP server mode")
 	fmt.Fprintln(w, "  --version                 Print version and exit")
 	fmt.Fprintln(w, "  --help                    Show this help")
+	fmt.Fprintln(w, "  serve                     Start the HTTP server subcommand")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Remote flags:")
 	fmt.Fprintln(w, "  --remote <name>           Search a named remote target from config")

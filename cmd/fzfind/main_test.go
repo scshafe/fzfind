@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,7 +29,7 @@ func TestRunHelp(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Usage: fzfind") {
 		t.Fatalf("help output missing usage: %q", stdout.String())
 	}
-	for _, want := range []string{"Search flags:", "Query flags:", "Output/config flags:", "Remote flags:", "--json", "--dry-run"} {
+	for _, want := range []string{"Search flags:", "Query flags:", "Output/config flags:", "Remote flags:", "--json", "--server", "serve", "--dry-run"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("help output missing %q: %q", want, stdout.String())
 		}
@@ -326,6 +328,106 @@ func TestRunJSONOutputIsValidStableAndDocumented(t *testing.T) {
 	}
 	if got := stdout.String(); got != first {
 		t.Fatalf("json output changed between runs:\nfirst=%s\nsecond=%s", first, got)
+	}
+}
+
+func TestServeHandlerSearchesAndAuthenticates(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFile(t, root, "alpha.go")
+	writeSearchFile(t, root, "alpha.md")
+
+	handler := newSearchHTTPHandler("secret")
+
+	health := httptest.NewRecorder()
+	handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if health.Code != http.StatusOK || strings.TrimSpace(health.Body.String()) != `{"ok":true}` {
+		t.Fatalf("health response = %d %q, want ok JSON", health.Code, health.Body.String())
+	}
+
+	unauthorized := httptest.NewRecorder()
+	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodPost, "/search", strings.NewReader(`{}`)))
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", unauthorized.Code)
+	}
+
+	body, err := json.Marshal(searchRequest{Path: root, Include: []string{"*.go"}, Query: "alpha", MaxResults: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/search", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("search status = %d, body=%s", res.Code, res.Body.String())
+	}
+	var doc output.Document
+	if err := json.Unmarshal(res.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("search response is invalid JSON: %v\n%s", err, res.Body.String())
+	}
+	if len(doc.Matches) != 1 || doc.Matches[0].Path != "alpha.go" || doc.Matches[0].Kind != output.KindFilename {
+		t.Fatalf("matches = %+v, want alpha.go filename match", doc.Matches)
+	}
+}
+
+func TestRunServerClientModePostsQueryAndPrintsDocument(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var got searchRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/search" {
+			t.Fatalf("request = %s %s, want POST /search", r.Method, r.URL.Path)
+		}
+		if auth := r.Header.Get("Authorization"); auth != "Bearer secret" {
+			t.Fatalf("Authorization = %q, want bearer token", auth)
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&got); err != nil {
+			t.Fatalf("request body invalid: %v", err)
+		}
+		_ = output.RenderJSON(w, output.Document{Matches: []output.Match{{Path: "remote.go", Score: 42, Kind: output.KindContent, MatchedText: "needle"}}})
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--server", server.URL,
+		"--auth-token", "secret",
+		"--json",
+		"--path", "/ignored/project",
+		"--include", "*.go",
+		"--exclude", "vendor/**",
+		"--hidden",
+		"--content",
+		"--scope", "content",
+		"--optional-mode", "any",
+		"--optional-weight", "2",
+		"--max-results", "7",
+		"--require", "needle",
+		"--optional", "bonus:3",
+	}, &stdout, &stderr)
+
+	if code != 0 {
+		t.Fatalf("run returned %d, want 0; stderr=%q stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+	if got.Path != "/ignored/project" || !got.Hidden || !got.Content || got.Scope != "content" || got.OptionalMode != "any" || got.MaxResults != 7 {
+		t.Fatalf("request settings = %+v, want CLI values", got)
+	}
+	if got.OptionalWeight == nil || *got.OptionalWeight != 2 {
+		t.Fatalf("optional weight = %v, want 2", got.OptionalWeight)
+	}
+	if !reflect.DeepEqual(got.Include, []string{"*.go"}) || !reflect.DeepEqual(got.Exclude, []string{"vendor/**"}) || !reflect.DeepEqual(got.Required, []string{"needle"}) || !reflect.DeepEqual(got.Optional, []string{"bonus:3"}) {
+		t.Fatalf("request lists = %+v, want encoded CLI lists", got)
+	}
+	var doc jsonDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("json output is invalid: %v\n%s", err, stdout.String())
+	}
+	if len(doc.Matches) != 1 || doc.Matches[0].Path != "remote.go" || doc.Matches[0].Kind != output.KindContent {
+		t.Fatalf("server output = %+v, want returned document", doc.Matches)
 	}
 }
 

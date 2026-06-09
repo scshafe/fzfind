@@ -33,12 +33,19 @@ type Effective struct {
 	OptionalMode          query.OptionalMode
 	DefaultOptionalWeight float64
 	Ranking               Ranking
+	Server                Server
 	RemoteTargets         []RemoteTarget
 	LoadedFiles           []string
 }
 
 type Ranking struct {
 	MaxResults int
+}
+
+type Server struct {
+	Addr      string
+	URL       string
+	AuthToken string
 }
 
 type RemoteTarget struct {
@@ -57,7 +64,14 @@ type fileConfig struct {
 	Excludes      []string             `json:"exclude"`
 	Search        searchConfig         `json:"search"`
 	Ranking       rankingConfig        `json:"ranking"`
+	Server        serverConfig         `json:"server"`
 	RemoteTargets []remoteTargetConfig `json:"remote_targets"`
+}
+
+type serverConfig struct {
+	Addr      *string `json:"addr"`
+	URL       *string `json:"url"`
+	AuthToken *string `json:"auth_token"`
 }
 
 type remoteTargetConfig struct {
@@ -91,6 +105,7 @@ func Defaults() Effective {
 		DefaultScope:          query.ScopeBoth,
 		OptionalMode:          query.ModeBoost,
 		DefaultOptionalWeight: 1,
+		Server:                Server{Addr: "127.0.0.1:17893"},
 	}
 }
 
@@ -226,6 +241,23 @@ func apply(effective *Effective, cfg fileConfig) error {
 			return errors.New("ranking.max_results must be non-negative")
 		}
 		effective.Ranking.MaxResults = *cfg.Ranking.MaxResults
+	}
+	if cfg.Server.Addr != nil {
+		addr := strings.TrimSpace(*cfg.Server.Addr)
+		if addr == "" {
+			return errors.New("server.addr must not be empty")
+		}
+		effective.Server.Addr = addr
+	}
+	if cfg.Server.URL != nil {
+		url := strings.TrimSpace(*cfg.Server.URL)
+		if url == "" {
+			return errors.New("server.url must not be empty")
+		}
+		effective.Server.URL = url
+	}
+	if cfg.Server.AuthToken != nil {
+		effective.Server.AuthToken = strings.TrimSpace(*cfg.Server.AuthToken)
 	}
 	if cfg.RemoteTargets != nil {
 		targets := remoteTargets(cfg.RemoteTargets)
